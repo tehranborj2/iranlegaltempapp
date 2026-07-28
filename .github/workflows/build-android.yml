@@ -25,8 +25,26 @@ jobs:
         run: |
           pwd
           ls -la
-          test -f package.json || (echo "package.json در ریشه مخزن پیدا نشد" && exit 1)
-          test -f capacitor.config.json || (echo "capacitor.config.json پیدا نشد" && exit 1)
+
+          test -f package.json || {
+            echo "package.json در ریشه مخزن پیدا نشد"
+            exit 1
+          }
+
+          test -f capacitor.config.json || {
+            echo "capacitor.config.json پیدا نشد"
+            exit 1
+          }
+
+          test -f scripts/prepare-android.mjs || {
+            echo "prepare-android.mjs پیدا نشد"
+            exit 1
+          }
+
+          test -f scripts/patch-android.mjs || {
+            echo "patch-android.mjs پیدا نشد"
+            exit 1
+          }
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -37,32 +55,105 @@ jobs:
       - name: Install npm packages
         run: npm install --no-audit --no-fund
 
-      - name: Create Android project
-        run: |
-          if [ ! -f android/settings.gradle ]; then
-            npx cap add android
-          fi
-
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Sync Capacitor
-        run: npx cap sync android
+      # این مرحله قبلاً وجود نداشت و علت اصلی مشکل همین بود
+      - name: Prepare Android project and apply branding
+        run: npm run android:prepare
+
+      - name: Verify Android branding before build
+        run: |
+          npm run android:verify
+
+          echo "----- AndroidManifest icon -----"
+          grep -n 'android:icon' android/app/src/main/AndroidManifest.xml
+          grep -n 'android:roundIcon' android/app/src/main/AndroidManifest.xml
+
+          grep -q 'android:icon="@mipmap/iranlegal_launcher"' \
+            android/app/src/main/AndroidManifest.xml || {
+              echo "آیکون ایران لگال در Manifest اعمال نشده است"
+              exit 1
+            }
+
+          grep -q 'android:roundIcon="@mipmap/iranlegal_launcher_round"' \
+            android/app/src/main/AndroidManifest.xml || {
+              echo "آیکون گرد ایران لگال در Manifest اعمال نشده است"
+              exit 1
+            }
+
+          echo "----- App version -----"
+          grep -nE 'versionCode|versionName' android/app/build.gradle
+
+          grep -q 'versionCode 5' android/app/build.gradle || {
+            echo "versionCode اصلاح نشده است"
+            exit 1
+          }
+
+          grep -q 'versionName "0.4.4"' android/app/build.gradle || {
+            echo "versionName اصلاح نشده است"
+            exit 1
+          }
+
+          echo "----- Generated icons -----"
+          find android/app/src/main/res \
+            -type f \
+            -name 'iranlegal_launcher*' \
+            -print
 
       - name: Make Gradle executable
         run: chmod +x android/gradlew
+
+      - name: Clean Android build
+        working-directory: android
+        run: ./gradlew clean --no-daemon
 
       - name: Build debug APK
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Verify final APK
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          test -f "$APK" || {
+            echo "APK ساخته نشده است"
+            exit 1
+          }
+
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+
+          test -n "$AAPT" || {
+            echo "ابزار aapt پیدا نشد"
+            exit 1
+          }
+
+          "$AAPT" dump badging "$APK" | tee apk-badging.txt
+
+          grep -q "versionCode='5'" apk-badging.txt || {
+            echo "APK نهایی هنوز versionCode اشتباه دارد"
+            exit 1
+          }
+
+          grep -q "versionName='0.4.4'" apk-badging.txt || {
+            echo "APK نهایی هنوز versionName اشتباه دارد"
+            exit 1
+          }
+
+          grep -q "iranlegal_launcher" apk-badging.txt || {
+            echo "APK نهایی از آیکون ایران لگال استفاده نمی‌کند"
+            exit 1
+          }
+
+          echo "آیکون، نسخه و Manifest داخل APK نهایی تأیید شدند."
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: iranlegal-debug-apk
+          name: iranlegal-debug-apk-v0.4.4
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
